@@ -26,6 +26,7 @@ from syndrome_lookup import (  # noqa: E402
     main,
     parse_features,
     parse_vcf,
+    read_vcf,
 )
 
 from clawbio.common.report import DISCLAIMER  # noqa: E402
@@ -161,7 +162,7 @@ def test_findings_are_ordered_by_the_printed_count():
 @pytest.mark.parametrize(
     "genotype, copies",
     [("1/1", "both"), ("1|1", "both"), ("0/1", "one"), ("1/0", "one"), ("0|1", "one"), ("1|0", "one"),
-     ("./.", "not stated"), (".", "not stated"), ("1/2", "not stated"), ("1", "not stated")],
+     ("1/2", "not stated"), ("0/2", "not stated"), ("1", "not stated")],
 )
 def test_genotype_to_copies(genotype, copies):
     assert parse_vcf(vcf(("SALL1", genotype)))[0]["copies"] == copies
@@ -169,6 +170,29 @@ def test_genotype_to_copies(genotype, copies):
 
 def test_a_variant_the_sample_does_not_carry_is_left_out():
     assert parse_vcf(vcf(("SALL1", "0/0"))) == []
+
+
+@pytest.mark.parametrize("genotype", ["./.", ".|.", "."])
+def test_a_no_call_is_not_a_carried_variant(genotype):
+    text = vcf(("UBR1", genotype), ("SALL1", "0/1"))
+    variants, facts = read_vcf(text)
+    assert [v["gene"] for v in variants] == ["SALL1"]
+    assert facts["no_calls"] == 1
+    assert all(f["gene"] != "UBR1" for f in find(text, "HP:0002023"))
+
+
+def test_a_family_file_names_the_sample_it_read(tmp_path):
+    text = ("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsynthetic_mother\tsynthetic_child\n"
+            "1\t1000\t.\tG\tA\t.\t.\tGENE=SALL1\tGT\t0/0\t0/1\n")
+    _, facts = read_vcf(text)
+    assert facts == {"sample": "synthetic_mother", "other_samples": 1, "no_calls": 0}
+    path = tmp_path / "family.vcf"
+    path.write_text(text)
+    assert main(["--input", str(path), "--features", "HP:0002023", "--output", str(tmp_path / "out")]) == 0
+    report = (tmp_path / "out" / "report.md").read_text()
+    assert "**Sample read**: synthetic_mother, the first sample column (1 other sample column not read)" in report
+    data = json.loads((tmp_path / "out" / "result.json").read_text())["data"]
+    assert data["sample_read"] == "synthetic_mother" and data["other_samples_not_read"] == 1
 
 
 def test_vcf_without_a_sample_column_has_copies_not_stated():
@@ -294,7 +318,7 @@ def test_every_finding_is_backed_by_rows_of_the_source(genes, features):
 @given(st.lists(st.tuples(st.sampled_from(GENE_POOL), st.sampled_from(["0/1", "1/1", "1|1", "./."])), min_size=1, max_size=6))
 def test_parse_vcf_round_trips(genes):
     parsed = parse_vcf(vcf(*genes))
-    assert [(v["gene"], v["genotype"]) for v in parsed] == genes
+    assert [(v["gene"], v["genotype"]) for v in parsed] == [g for g in genes if g[1] != "./."]
 
 
 # ── Demo output snapshot ──────────────────────────────────────────────────────
@@ -315,7 +339,8 @@ def test_demo_output_matches_snapshot(tmp_path):
 variant and the features given. It does not say that the person has any disease, and it does not say
 what any variant does.
 
-**Variants**: synthetic_child.vcf (3 carried by the sample, 0 with no gene name)
+**Variants**: synthetic_child.vcf (3 carried by the sample, 0 with no gene name, 0 without a genotype call left out)
+**Sample read**: synthetic_child, the first sample column (0 other sample columns not read)
 **Features given** (3): HP:0000407 Sensorineural hearing impairment; HP:0001199 Triphalangeal thumb; HP:0002023 Anal atresia
 **Source**: genes_to_phenotype.txt, HPO v2026-09-01, Human Phenotype Ontology Consortium, content unaltered
 
@@ -568,7 +593,10 @@ what any variant does.
         "gene": "HBB",
         "reason": "in the source, but no disease of this gene lists a given feature"
       }
-    ]
+    ],
+    "sample_read": "synthetic_child",
+    "other_samples_not_read": 0,
+    "no_calls_left_out": 0
   }
 }\
 """})

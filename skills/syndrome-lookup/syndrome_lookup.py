@@ -44,6 +44,7 @@ HPO_ID = re.compile(r"HP:\d{7}")
 BOTH = {"1/1", "1|1"}
 ONE = {"0/1", "1/0", "0|1", "1|0"}
 ABSENT = {"0/0", "0|0"}
+NO_CALL = {"./.", ".|.", "."}
 
 
 class InputError(ValueError):
@@ -81,13 +82,24 @@ def parse_features(text: str, names: dict[str, str]) -> list[str]:
 
 def parse_vcf(text: str) -> list[dict]:
     """Variants the first sample carries, with the gene named in INFO and the copies from its genotype."""
+    return read_vcf(text)[0]
+
+
+def read_vcf(text: str) -> tuple[list[dict], dict]:
+    """(variants the first sample carries, which sample was read and how many no-calls were skipped)."""
     variants: list[dict] = []
+    facts: dict = {"sample": None, "other_samples": 0, "no_calls": 0}
     seen_header = False
     for number, line in enumerate(text.splitlines(), start=1):
         if line.startswith("##") or not line.strip():
             continue
         if line.startswith("#CHROM"):
             seen_header = True
+            # shortcut: the first sample column is read and named in the report; add a --sample flag
+            # (with a metadata.runtime block) when family files are a routine input.
+            samples = line.split("\t")[9:]
+            facts["sample"] = samples[0] if samples else None
+            facts["other_samples"] = max(len(samples) - 1, 0)
             continue
         if not seen_header:
             raise InputError("no #CHROM header line")
@@ -104,6 +116,9 @@ def parse_vcf(text: str) -> list[dict]:
             genotype = sample[index] if index < len(sample) else ""
         if genotype in ABSENT:
             continue
+        if genotype in NO_CALL:  # the position was not read in this sample: not a carried variant
+            facts["no_calls"] += 1
+            continue
         copies = "both" if genotype in BOTH else "one" if genotype in ONE else "not stated"
         variants.append({
             "variant": f"{cols[0]}:{cols[1]} {cols[3]}>{cols[4]}",
@@ -113,7 +128,7 @@ def parse_vcf(text: str) -> list[dict]:
         })
     if not seen_header:
         raise InputError("no #CHROM header line")
-    return variants
+    return variants, facts
 
 
 def recessive_statement(variants: list[dict]) -> str:
@@ -169,9 +184,12 @@ def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) 
 COPIES_TEXT = {"both": "on both copies", "one": "on one copy", "not stated": "copies not stated in the file"}
 
 
-def write_report(output_dir: Path, source_name: str, variants: list[dict], features: list[str],
+def write_report(output_dir: Path, source_name: str, variants: list[dict], facts: dict, features: list[str],
                  names: dict, findings: list[dict], without: list[dict]) -> None:
     unnamed = sum(1 for v in variants if not v["gene"])
+    others = facts["other_samples"]
+    sample = (f"{facts['sample']}, the first sample column ({others} other sample column{'' if others == 1 else 's'} not read)"
+              if facts["sample"] else "none, the file has no sample column")
     lines = [
         "# Syndrome Lookup Report",
         "",
@@ -179,7 +197,9 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], featu
         "variant and the features given. It does not say that the person has any disease, and it does not say",
         "what any variant does.",
         "",
-        f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name)",
+        f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name, "
+        f"{facts['no_calls']} without a genotype call left out)",
+        f"**Sample read**: {sample}",
         f"**Features given** ({len(features)}): " + "; ".join(f"{h} {names[h]}" for h in features),
         f"**Source**: genes_to_phenotype.txt, {SOURCE}, Human Phenotype Ontology Consortium, content unaltered",
         "",
@@ -274,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     genes, names = load_table()
     try:
         features = parse_features(features_text, names)
-        variants = parse_vcf(input_path.read_text())
+        variants, facts = read_vcf(input_path.read_text())
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: cannot read {input_path.name}: {exc}", file=sys.stderr)
         return 2
@@ -285,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     findings, without = lookup(variants, features, genes, names)
     output_dir = args.output.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    write_report(output_dir, input_path.name, variants, features, names, findings, without)
+    write_report(output_dir, input_path.name, variants, facts, features, names, findings, without)
     write_result_json(
         output_dir, SKILL, VERSION,
         summary={"findings": len(findings), "features_given": len(features), "variants_carried": len(variants)},
@@ -293,6 +313,9 @@ def main(argv: list[str] | None = None) -> int:
             "features": [{"hpo_id": h, "hpo_name": names[h]} for h in features],
             "findings": findings,
             "genes_without_finding": without,
+            "sample_read": facts["sample"],
+            "other_samples_not_read": facts["other_samples"],
+            "no_calls_left_out": facts["no_calls"],
         },
         input_checksum=sha256_file(input_path),
         datasets=[HPO_DATASET],

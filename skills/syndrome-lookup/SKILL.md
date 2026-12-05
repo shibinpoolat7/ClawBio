@@ -141,7 +141,7 @@ When the user asks which diseases link a VCF to a list of features:
 2. **Validate**: an id of the wrong shape, an id with no row in the release, a VCF with no `#CHROM` line
    or a short data line stops the run with a named reason and exit code 2. No report is written.
 3. **Read the variants**: gene from INFO `GENE=`, copies from the first sample's `GT`. A `0/0` genotype
-   is left out.
+   and a no-call (`./.`) are left out; the report names the sample read and counts the no-calls.
 4. **Look up**: for each gene, each disease id, the given features that have a row. Rows with frequency
    `0/N` are shown as reported absent and do not count.
 5. **Report**: write `report.md`, `result.json`, then the reproducibility bundle.
@@ -188,8 +188,8 @@ release file, compressed, and a test checks its SHA-256 against the download.
    number is printed in each heading, so the order can be rebuilt from the tables.
 4. **Inheritance**: the rows of that gene and disease id whose `hpo_name` ends in "inheritance". None:
    "not stated in this file for this disease id".
-5. **Copies**: `1/1` or `1|1` is both copies; `0/1`, `1/0`, `0|1`, `1|0` is one copy; anything else is
-   not stated. The copies sentence is printed only when the disease id has an HP:0000007 row.
+5. **Copies**: `1/1` or `1|1` is both copies; `0/1`, `1/0`, `0|1`, `1|0` is one copy; a no-call is
+   left out; anything else is not stated. The copies sentence is printed only when the disease id has an HP:0000007 row.
 
 **Key thresholds / parameters**:
 - Minimum features listed for a finding: 1 (a design choice, stated in the report; source: none).
@@ -212,7 +212,8 @@ Excerpt of the demo report, copied from a real run:
 variant and the features given. It does not say that the person has any disease, and it does not say
 what any variant does.
 
-**Variants**: synthetic_child.vcf (3 carried by the sample, 0 with no gene name)
+**Variants**: synthetic_child.vcf (3 carried by the sample, 0 with no gene name, 0 without a genotype call left out)
+**Sample read**: synthetic_child, the first sample column (0 other sample columns not read)
 **Features given** (3): HP:0000407 Sensorineural hearing impairment; HP:0001199 Triphalangeal thumb; HP:0002023 Anal atresia
 **Source**: genes_to_phenotype.txt, HPO v2026-09-01, Human Phenotype Ontology Consortium, content unaltered
 
@@ -292,10 +293,11 @@ output_directory/
 - **The gene name must be the exact symbol the HPO release uses.** `sall1` (lower case), an older symbol
   (`FAM58A`, which the release lists as `CCNQ`) and a list (`GENE=UBR1,SALL1`) are each reported as
   "not in the source". Read that line as "check the symbol", not as "no known disease".
-- **Only the first sample column is read, and the report does not name it.** In a family VCF the first
-  column is often a parent. Cut the file to the one sample first (`bcftools view -s <sample>`).
-- **A no-call (`./.`) is counted as a carried variant with copies not stated.** Only `0/0` is skipped.
-  Remove no-call lines first if they should not appear.
+- **Only the first sample column is read.** In a family VCF the first column is often a parent. The
+  report names the sample it read and counts the columns it did not; check that line, and cut the file
+  to the one sample first (`bcftools view -s <sample>`) if it names the wrong person.
+- **A no-call (`./.`) is not a carried variant.** The position was not read in that sample, so the line
+  is left out and counted in the report header. It never produces a finding.
 - **Only `0/1` and `1/1` (and their phased forms) are read as one copy or both.** A second alternate
   allele (`1/2`, `0/2`) and a single-copy call on X or Y (`1`) are shown as "copies not stated".
 - **Two variants in one gene are never said to be on different copies,** even when the genotypes are
