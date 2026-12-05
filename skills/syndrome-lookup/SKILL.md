@@ -289,6 +289,22 @@ output_directory/
   some gene is annotated to. The error says so.
 - **The gene comes from `GENE=` in INFO only.** A VCF annotated by VEP (`CSQ=`) or SnpEff (`ANN=`) needs
   a `GENE=` tag added first. A variant without one is counted and reported as having no gene name.
+- **The gene name must be the exact symbol the HPO release uses.** `sall1` (lower case), an older symbol
+  (`FAM58A`, which the release lists as `CCNQ`) and a list (`GENE=UBR1,SALL1`) are each reported as
+  "not in the source". Read that line as "check the symbol", not as "no known disease".
+- **Only the first sample column is read, and the report does not name it.** In a family VCF the first
+  column is often a parent. Cut the file to the one sample first (`bcftools view -s <sample>`).
+- **A no-call (`./.`) is counted as a carried variant with copies not stated.** Only `0/0` is skipped.
+  Remove no-call lines first if they should not appear.
+- **Only `0/1` and `1/1` (and their phased forms) are read as one copy or both.** A second alternate
+  allele (`1/2`, `0/2`) and a single-copy call on X or Y (`1`) are shown as "copies not stated".
+- **Two variants in one gene are never said to be on different copies,** even when the genotypes are
+  phased. The report says the file does not show it.
+- **An inheritance term given as a feature is counted as a feature.** `HP:0000007` Autosomal recessive
+  inheritance is a row of the file like any other. Give features of the person only.
+- **A compressed VCF (`.vcf.gz`) and a space-separated one are refused.** Unzip first; columns are tabs.
+- **Features are separated by commas only, written `HP:` in capitals.** A space or a semicolon between
+  two ids stops the run with the reason.
 - **An empty report is a normal result.** Most rare disease features have no gene in any one person's
   file. Do not rerun with broader features to make something appear.
 
