@@ -41,6 +41,11 @@ metadata:
       format:
         - md
       description: Findings per gene and disease id, each line with its source and release
+    - name: report_html
+      type: file
+      format:
+        - html
+      description: The same report as one self-contained page, to open in a browser or print to PDF
     - name: result
       type: file
       format:
@@ -152,7 +157,8 @@ When the user asks which diseases link a VCF to a list of features:
    inheritance mode and no sentence about copies. `--genes` together with `--input` is refused.
 4. **Look up**: for each gene, each disease id, the given features that have a row. Rows with frequency
    `0/N` are shown as reported absent and do not count.
-5. **Report**: write `report.md`, `result.json`, then the reproducibility bundle.
+5. **Report**: write `report.md`, `report.html` (the same wording, from the same findings),
+   `result.json`, then the reproducibility bundle.
 
 Every step is prescriptive. There is no interpretive step.
 
@@ -278,11 +284,12 @@ what any variant does.
 ```
 output_directory/
 ├── report.md              # Findings, genes with no finding, how to read it, disclaimer
+├── report.html            # The same content as one self-contained page (no script, no network)
 ├── result.json            # Features, findings and genes without a finding; datasets names the HPO release
 └── reproducibility/
     ├── commands.sh         # Replays the run into this directory
     ├── environment.yml     # Environment snapshot
-    └── checksums.sha256    # report.md, result.json and the two files above, relative to output_directory
+    └── checksums.sha256    # report.md, report.html, result.json and the two files above, relative to output_directory
 ```
 
 ## Dependencies
@@ -333,6 +340,8 @@ output_directory/
 - **A compressed VCF (`.vcf.gz`) and a space-separated one are refused.** Unzip first; columns are tabs.
 - **Features are separated by commas only, written `HP:` in capitals.** A space or a semicolon between
   two ids stops the run with the reason.
+- **There is no PDF output.** Open `report.html` in a browser and print it to PDF. The page and
+  `report.md` are built from the same sentences, so neither can say something the other does not.
 - **An empty report is a normal result.** Most rare disease features have no gene in any one person's
   file. Do not rerun with broader features to make something appear.
 

@@ -11,6 +11,7 @@ import argparse
 import csv
 import functools
 import gzip
+import html
 import re
 import sys
 from pathlib import Path
@@ -21,6 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from clawbio.common.checksums import sha256_file  # noqa: E402
+from clawbio.common.html_report import HtmlReportBuilder, write_html_report  # noqa: E402
 from clawbio.common.report import DISCLAIMER, Dataset, skill_version, write_result_json  # noqa: E402
 from clawbio.common.reproducibility import (  # noqa: E402
     ReproCommand,
@@ -204,81 +206,60 @@ def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) 
 COPIES_TEXT = {"both": "on both copies", "one": "on one copy", "not stated": "copies not stated in the file"}
 
 
-def write_report(output_dir: Path, source_name: str, variants: list[dict], facts: dict, features: list[str],
-                 names: dict, findings: list[dict], without: list[dict], genes_given: list[str] | None = None) -> None:
-    """genes_given is the gene list when no variant file was read; the wording then never mentions a variant's copies."""
-    unnamed = sum(1 for v in variants if not v["gene"])
-    others = facts["other_samples"]
-    sample = (f"{facts['sample']}, the first sample column ({others} other sample column{'' if others == 1 else 's'} not read)"
-              if facts["sample"] else "none, the file has no sample column")
+def report_parts(source_name: str, variants: list[dict], facts: dict, features: list[str], names: dict,
+                 genes_given: list[str] | None) -> dict:
+    """The wording both report files share, so report.md and report.html cannot say different things.
+    genes_given is the gene list when no variant file was read; the wording then never mentions copies."""
+    listed = "; ".join(f"{h} {names[h]}" for h in features)
+    source = f"genes_to_phenotype.txt, {SOURCE}, Human Phenotype Ontology Consortium, content unaltered"
     if genes_given is None:
-        read = [
-            f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name, "
-            f"{facts['no_calls']} without a genotype call left out)",
-            f"**Sample read**: {sample}",
-        ]
-        opening = [
-            "**Research use only.** This report lists what one public source states about the genes that carry a",
-            "variant and the features given. It does not say that the person has any disease, and it does not say",
-            "what any variant does.",
-        ]
-        nothing = f"No gene carrying a variant in this file is linked in {SOURCE} to any of the given features."
-    else:
-        read = [f"**Genes given** ({len(genes_given)}), no variant file: {', '.join(genes_given)}"]
-        opening = [
+        unnamed = sum(1 for v in variants if not v["gene"])
+        others = facts["other_samples"]
+        sample = (f"{facts['sample']}, the first sample column ({others} other sample column{'' if others == 1 else 's'} not read)"
+                  if facts["sample"] else "none, the file has no sample column")
+        return {
+            "opening": [
+                "**Research use only.** This report lists what one public source states about the genes that carry a",
+                "variant and the features given. It does not say that the person has any disease, and it does not say",
+                "what any variant does.",
+            ],
+            "read": [
+                ("Variants", "", f"{source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name, "
+                             f"{facts['no_calls']} without a genotype call left out)"),
+                ("Sample read", "", sample),
+                ("Features given", f" ({len(features)})", listed),
+                ("Source", "", source),
+            ],
+            "nothing": f"No gene carrying a variant in this file is linked in {SOURCE} to any of the given features.",
+            "without_heading": "Genes with a variant and no finding",
+            "finding_is": "- A finding is one gene with a variant, one disease id of that gene, and at least one given feature",
+            "read_as": "- The gene name and the genotype are read from the variant file as given. No variant is assessed.",
+        }
+    return {
+        "opening": [
             "**Research use only.** This report lists what one public source states about the genes given and the",
             "features given. No variant file was read. It does not say that the person has any disease, and it",
             "does not say what any variant does.",
-        ]
-        nothing = f"None of the genes given is linked in {SOURCE} to any of the given features."
-    lines = [
-        "# Syndrome Lookup Report",
-        "",
-        *opening,
-        "",
-        *read,
-        f"**Features given** ({len(features)}): " + "; ".join(f"{h} {names[h]}" for h in features),
-        f"**Source**: genes_to_phenotype.txt, {SOURCE}, Human Phenotype Ontology Consortium, content unaltered",
-        "",
-        f"## Findings ({len(findings)})",
-        "",
-    ]
-    if not findings:
-        lines += [
-            nothing,
-            "",
-            "An empty result does not exclude a genetic cause; the source lists only published gene-disease links.",
-            "",
-        ]
-    for number, f in enumerate(findings, start=1):
-        lines += [
-            f"### {number}. {f['gene']}, {f['disease_id']}: {len(f['features_listed'])} of {len(features)} given features listed",
-            "",
-            "| Feature | In the source for this disease id | Frequency as the source gives it | Source |",
-            "|---------|-----------------------------------|----------------------------------|--------|",
-        ]
-        lines += [f"| {x['hpo_id']} {x['hpo_name']} | listed | {x['frequency']}"
-                  + (f" ({x['frequency_label']})" if x["frequency_label"] else "") + f" | {SOURCE} |" for x in f["features_listed"]]
-        lines += [f"| {x['hpo_id']} {x['hpo_name']} | reported in none of the patients counted | {x['frequency']} | {SOURCE} |"
-                  for x in f["features_reported_absent"]]
-        lines += [f"| {x['hpo_id']} {x['hpo_name']} | not listed | | {SOURCE} |" for x in f["features_not_listed"]]
-        mode = "; ".join(f"{m['hpo_name']} ({m['hpo_id']})" for m in f["inheritance"]) or "not stated in this file for this disease id"
-        lines += ["", f"- **Inheritance as the source states it**: {mode} ({SOURCE})"]
-        lines += [f"- **Variant in the file**: {v['variant']}, {COPIES_TEXT[v['copies']]}"
-                  + (f" (genotype {v['genotype']})" if v["genotype"] else "") for v in f["variants"]]
-        if genes_given is not None:
-            lines.append(f"- **Gene given, no variant file**: no variant or genotype was read for {f['gene']}")
-        if f["recessive_statement"]:
-            lines.append(f"- **Copies and mode**: {f['recessive_statement']}")
-        lines.append("")
-    if without:
-        lines += ["## Genes with a variant and no finding" if genes_given is None else "## Genes given with no finding", ""]
-        lines += [f"- {w['gene']}: {w['reason']} ({SOURCE})" for w in without]
-        lines.append("")
-    lines += [
-        "## How to read this",
-        "",
-        f"- A finding is one gene {'with a variant' if genes_given is None else 'given'}, one disease id of that gene, and at least one given feature",
+        ],
+        "read": [
+            ("Genes given", f" ({len(genes_given)}), no variant file", ", ".join(genes_given)),
+            ("Features given", f" ({len(features)})", listed),
+            ("Source", "", source),
+        ],
+        "nothing": f"None of the genes given is linked in {SOURCE} to any of the given features.",
+        "without_heading": "Genes given with no finding",
+        "finding_is": "- A finding is one gene given, one disease id of that gene, and at least one given feature",
+        "read_as": "- The gene names are read as given. No variant file was read, so nothing is said about any variant.",
+    }
+
+
+NOTHING_MORE = "An empty result does not exclude a genetic cause; the source lists only published gene-disease links."
+TABLE_HEADERS = ["Feature", "In the source for this disease id", "Frequency as the source gives it", "Source"]
+
+
+def how_to_read(parts: dict) -> list[str]:
+    return [
+        parts["finding_is"],
         "  listed for that disease id. Findings are ordered by the count in each heading, then by name.",
         "- Disease ids are shown exactly as the source gives them. Two ids of one gene are never merged.",
         "- A frequency is a count of patients (9/21), an HPO frequency term, a percentage, or a dash where the",
@@ -286,14 +267,83 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
         "  label and range in the HPO documentation (docs/annotations/frequency.md), added for reading.",
         "- Only direct annotations are matched: a broader or narrower HPO term than the one in the source",
         "  does not match.",
-        ("- The gene name and the genotype are read from the variant file as given. No variant is assessed."
-         if genes_given is None else
-         "- The gene names are read as given. No variant file was read, so nothing is said about any variant."),
-        "",
-        f"*{DISCLAIMER}*",
-        "",
+        parts["read_as"],
     ]
+
+
+def finding_heading(number: int, f: dict, features: list[str]) -> str:
+    return f"{number}. {f['gene']}, {f['disease_id']}: {len(f['features_listed'])} of {len(features)} given features listed"
+
+
+def finding_rows(f: dict) -> list[list[str]]:
+    """One table row per given feature: listed, reported absent, then not listed."""
+    rows = [[f"{x['hpo_id']} {x['hpo_name']}", "listed",
+             x["frequency"] + (f" ({x['frequency_label']})" if x["frequency_label"] else ""), SOURCE] for x in f["features_listed"]]
+    rows += [[f"{x['hpo_id']} {x['hpo_name']}", "reported in none of the patients counted", x["frequency"], SOURCE]
+             for x in f["features_reported_absent"]]
+    rows += [[f"{x['hpo_id']} {x['hpo_name']}", "not listed", "", SOURCE] for x in f["features_not_listed"]]
+    return rows
+
+
+def finding_notes(f: dict, genes_given: list[str] | None) -> list[tuple[str, str]]:
+    """(label, text) lines under a finding's table."""
+    mode = "; ".join(f"{m['hpo_name']} ({m['hpo_id']})" for m in f["inheritance"]) or "not stated in this file for this disease id"
+    notes = [("Inheritance as the source states it", f"{mode} ({SOURCE})")]
+    notes += [("Variant in the file", f"{v['variant']}, {COPIES_TEXT[v['copies']]}"
+               + (f" (genotype {v['genotype']})" if v["genotype"] else "")) for v in f["variants"]]
+    if genes_given is not None:
+        notes.append(("Gene given, no variant file", f"no variant or genotype was read for {f['gene']}"))
+    if f["recessive_statement"]:
+        notes.append(("Copies and mode", f["recessive_statement"]))
+    return notes
+
+
+def write_report(output_dir: Path, parts: dict, features: list[str], findings: list[dict], without: list[dict],
+                 genes_given: list[str] | None = None) -> None:
+    lines = ["# Syndrome Lookup Report", "", *parts["opening"], ""]
+    lines += [f"**{label}**{count}: {text}" for label, count, text in parts["read"]]
+    lines += ["", f"## Findings ({len(findings)})", ""]
+    if not findings:
+        lines += [parts["nothing"], "", NOTHING_MORE, ""]
+    for number, f in enumerate(findings, start=1):
+        lines += [f"### {finding_heading(number, f, features)}", "", "| " + " | ".join(TABLE_HEADERS) + " |",
+                  "|---------|-----------------------------------|----------------------------------|--------|"]
+        lines += [f"| {feature} | {status} | {frequency + ' ' if frequency else ''}| {source} |"
+                  for feature, status, frequency, source in finding_rows(f)]
+        lines += ["", *[f"- **{label}**: {text}" for label, text in finding_notes(f, genes_given)], ""]
+    if without:
+        lines += [f"## {parts['without_heading']}", ""]
+        lines += [f"- {w['gene']}: {w['reason']} ({SOURCE})" for w in without]
+        lines.append("")
+    lines += ["## How to read this", "", *how_to_read(parts), "", f"*{DISCLAIMER}*", ""]
     write_text_lf_atomic(output_dir / "report.md", "\n".join(lines))
+
+
+def write_html(output_dir: Path, parts: dict, features: list[str], findings: list[dict], without: list[dict],
+               genes_given: list[str] | None = None) -> None:
+    """report.html: the content of report.md, in the same order, on ClawBio's shared page."""
+    esc = html.escape
+    page = HtmlReportBuilder("Syndrome Lookup Report", SKILL)
+    page.add_header_block("Syndrome Lookup Report", f"Research use only. Source: {SOURCE}")
+    page.add_alert_box("info", "Research use only", " ".join(parts["opening"]).removeprefix("**Research use only.** "))
+    page.add_metadata({label + count: text for label, count, text in parts["read"]})
+    page.add_section(f"Findings ({len(findings)})")
+    if not findings:
+        page.add_paragraph(parts["nothing"]).add_paragraph(NOTHING_MORE)
+    for number, f in enumerate(findings, start=1):
+        page.add_section(finding_heading(number, f, features), level=3)
+        page.add_table(TABLE_HEADERS, finding_rows(f))
+        page.add_raw_html("<ul>" + "".join(f"<li><strong>{esc(label)}:</strong> {esc(text)}</li>"
+                                           for label, text in finding_notes(f, genes_given)) + "</ul>")
+    if without:
+        page.add_section(parts["without_heading"])
+        page.add_raw_html("<ul>" + "".join(f"<li>{esc(w['gene'])}: {esc(w['reason'])} ({SOURCE})</li>" for w in without) + "</ul>")
+    page.add_section("How to read this")
+    bullets = "\n".join(how_to_read(parts)).replace("\n  ", " ").split("\n")
+    page.add_raw_html("<ul>" + "".join(f"<li>{esc(b.removeprefix('- '))}</li>" for b in bullets) + "</ul>")
+    page.add_disclaimer()
+    page.add_footer_block(SKILL, VERSION)
+    write_html_report(output_dir, "report.html", page.render())
 
 
 def write_reproducibility(output_dir: Path, input_path: Path | None, features: str, demo: bool, genes: str = "") -> None:
@@ -359,7 +409,9 @@ def main(argv: list[str] | None = None) -> int:
     findings, without = lookup(variants, features, genes, names)
     output_dir = args.output.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    write_report(output_dir, input_path.name if input_path else "", variants, facts, features, names, findings, without, genes_given)
+    parts = report_parts(input_path.name if input_path else "", variants, facts, features, names, genes_given)
+    write_report(output_dir, parts, features, findings, without, genes_given)
+    write_html(output_dir, parts, features, findings, without, genes_given)
     write_result_json(
         output_dir, SKILL, VERSION,
         summary={"findings": len(findings), "features_given": len(features), "variants_carried": 0 if input_path is None else len(variants)},
