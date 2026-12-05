@@ -189,7 +189,13 @@ release file, compressed, and a test checks its SHA-256 against the download.
 4. **Inheritance**: the rows of that gene and disease id whose `hpo_name` ends in "inheritance". None:
    "not stated in this file for this disease id".
 5. **Copies**: `1/1` or `1|1` is both copies; `0/1`, `1/0`, `0|1`, `1|0` is one copy; a no-call is
-   left out; anything else is not stated. The copies sentence is printed only when the disease id has an HP:0000007 row.
+   left out; anything else is not stated. The copies sentence is printed only when the disease id has
+   an HP:0000007 row.
+6. **Frequency terms**: a frequency given as an HPO term (`HP:0040280` to `HP:0040284`) is printed as
+   given, followed in brackets by its label and range from the HPO documentation, for example
+   `HP:0040283 (Occasional, 5–29% of affected individuals)`. The five labels are in
+   `reference/hpo_frequency_terms.md` with the file and commit they were read from; a test checks them.
+   `result.json` keeps the term in `frequency` and puts the label in `frequency_label`.
 
 **Key thresholds / parameters**:
 - Minimum features listed for a finding: 1 (a design choice, stated in the report; source: none).
@@ -350,4 +356,5 @@ does not do it.
 
 - [Human Phenotype Ontology, release v2026-09-01](https://github.com/obophenotype/human-phenotype-ontology/releases/tag/v2026-09-01); `genes_to_phenotype.txt`, the only data source
 - [Köhler et al., Nucleic Acids Res 2014;42(D1):D966-D974](https://doi.org/10.1093/nar/gkt1026); the citation the HPO licence asks for
+- [HPO documentation, `docs/annotations/frequency.md`](https://github.com/obophenotype/human-phenotype-ontology/blob/88c1afac075552b6e5f87d2956906483de8b264a/docs/annotations/frequency.md); labels and ranges of the five frequency terms, read from the main branch on 2026-12-05, not from the release
 - [HPO licence](https://human-phenotype-ontology.github.io/license.html); terms under which the file is bundled

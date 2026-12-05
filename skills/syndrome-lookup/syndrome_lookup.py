@@ -40,6 +40,15 @@ HPO_DATASET = Dataset("https://github.com", "obophenotype/human-phenotype-ontolo
 RECESSIVE = "HP:0000007"
 DEMO_VCF = SKILL_DIR / "demo" / "synthetic_child.vcf"
 DEMO_FEATURES = "HP:0002023,HP:0001199,HP:0000407"
+# Labels of the HPO frequency terms, from the HPO documentation (reference/hpo_frequency_terms.md names
+# the file and commit; a test checks this table against it). The term itself is always printed as given.
+FREQUENCY_LABELS = {
+    "HP:0040280": "Obligate, 100% of affected individuals",
+    "HP:0040281": "Very frequent, 80–99% of affected individuals",
+    "HP:0040282": "Frequent, 30–79% of affected individuals",
+    "HP:0040283": "Occasional, 5–29% of affected individuals",
+    "HP:0040284": "Very rare, 1–4% of affected individuals",
+}
 HPO_ID = re.compile(r"HP:\d{7}")
 BOTH = {"1/1", "1|1"}
 ONE = {"0/1", "1/0", "0|1", "1|0"}
@@ -159,7 +168,8 @@ def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) 
         found = False
         for disease_id, rows in sorted(genes[gene].items()):
             given = [(h, rows[h]) for h in features if h in rows]
-            listed = [{"hpo_id": h, "hpo_name": names[h], "frequency": f} for h, f in given if not f.startswith("0/")]
+            listed = [{"hpo_id": h, "hpo_name": names[h], "frequency": f, "frequency_label": FREQUENCY_LABELS.get(f)}
+                      for h, f in given if not f.startswith("0/")]
             if not listed:
                 continue
             found = True
@@ -220,7 +230,8 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
             "| Feature | In the source for this disease id | Frequency as the source gives it | Source |",
             "|---------|-----------------------------------|----------------------------------|--------|",
         ]
-        lines += [f"| {x['hpo_id']} {x['hpo_name']} | listed | {x['frequency']} | {SOURCE} |" for x in f["features_listed"]]
+        lines += [f"| {x['hpo_id']} {x['hpo_name']} | listed | {x['frequency']}"
+                  + (f" ({x['frequency_label']})" if x["frequency_label"] else "") + f" | {SOURCE} |" for x in f["features_listed"]]
         lines += [f"| {x['hpo_id']} {x['hpo_name']} | reported in none of the patients counted | {x['frequency']} | {SOURCE} |"
                   for x in f["features_reported_absent"]]
         lines += [f"| {x['hpo_id']} {x['hpo_name']} | not listed | | {SOURCE} |" for x in f["features_not_listed"]]
@@ -241,8 +252,9 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
         "- A finding is one gene with a variant, one disease id of that gene, and at least one given feature",
         "  listed for that disease id. Findings are ordered by the count in each heading, then by name.",
         "- Disease ids are shown exactly as the source gives them. Two ids of one gene are never merged.",
-        "- A frequency is a count of patients (9/21), an HPO frequency term (HP:0040280 to HP:0040284, see",
-        "  hpo.jax.org), a percentage, or a dash where the source gives none. It is printed as given.",
+        "- A frequency is a count of patients (9/21), an HPO frequency term, a percentage, or a dash where the",
+        "  source gives none. It is printed as given. The words in brackets after a frequency term are its",
+        "  label and range in the HPO documentation (docs/annotations/frequency.md), added for reading.",
         "- Only direct annotations are matched: a broader or narrower HPO term than the one in the source",
         "  does not match.",
         "- The gene name and the genotype are read from the variant file as given. No variant is assessed.",

@@ -9,6 +9,7 @@ columns gene_symbol, hpo_id, frequency, disease_id. All variants are synthetic.
 import gzip
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from hypothesis import strategies as st
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from syndrome_lookup import (  # noqa: E402
+    FREQUENCY_LABELS,
     HPO_FILE,
     InputError,
     load_table,
@@ -155,6 +157,34 @@ def test_findings_are_ordered_by_the_printed_count():
     counts = [len(f["features_listed"]) for f in findings]
     assert counts == sorted(counts, reverse=True)
     assert findings[0]["disease_id"] == "OMIM:107480"
+
+
+# ── Frequency term labels ─────────────────────────────────────────────────────
+
+def test_frequency_labels_equal_the_committed_hpo_documentation_table():
+    """Source: HPO repository, docs/annotations/frequency.md (commit and blob in the reference file)."""
+    text = (HPO_FILE.parent / "hpo_frequency_terms.md").read_text(encoding="utf-8")
+    table = {m[2]: f"{m[1].strip()}, {m[3].strip()}"
+             for m in re.finditer(r"^\| ([A-Za-z ]+?) +\| \[(HP:\d{7})\]\S+ +\| (.+?) +\|$", text, re.M)}
+    assert len(table) == 6
+    assert FREQUENCY_LABELS == {k: v for k, v in table.items() if k != "HP:0040285"}
+    used = {f for rows in GENES.values() for d in rows.values() for f in d.values() if f.startswith("HP:")}
+    assert used == set(FREQUENCY_LABELS)  # every frequency term in the release has a label, and no other
+
+
+def test_a_frequency_term_is_printed_with_its_label_and_kept_as_given(tmp_path):
+    path = tmp_path / "one.vcf"
+    path.write_text(vcf(("SALL1", "0/1")))
+    assert main(["--input", str(path), "--features", "HP:0002023", "--output", str(tmp_path / "out")]) == 0
+    report = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
+    assert "| HP:0002023 Anal atresia | listed | HP:0040281 (Very frequent, 80–99% of affected individuals) |" in report
+    assert "| HP:0002023 Anal atresia | listed | 105/158 |" in report
+    findings = json.loads((tmp_path / "out" / "result.json").read_text())["data"]["findings"]
+    orpha = next(f for f in findings if f["disease_id"] == "ORPHA:857")["features_listed"][0]
+    assert orpha["frequency"] == "HP:0040281"
+    assert orpha["frequency_label"] == "Very frequent, 80–99% of affected individuals"
+    omim = next(f for f in findings if f["disease_id"] == "OMIM:107480")["features_listed"][0]
+    assert omim["frequency_label"] is None
 
 
 # ── Genotype ──────────────────────────────────────────────────────────────────
@@ -361,8 +391,8 @@ what any variant does.
 
 | Feature | In the source for this disease id | Frequency as the source gives it | Source |
 |---------|-----------------------------------|----------------------------------|--------|
-| HP:0001199 Triphalangeal thumb | listed | HP:0040281 | HPO v2026-09-01 |
-| HP:0002023 Anal atresia | listed | HP:0040281 | HPO v2026-09-01 |
+| HP:0001199 Triphalangeal thumb | listed | HP:0040281 (Very frequent, 80–99% of affected individuals) | HPO v2026-09-01 |
+| HP:0002023 Anal atresia | listed | HP:0040281 (Very frequent, 80–99% of affected individuals) | HPO v2026-09-01 |
 | HP:0000407 Sensorineural hearing impairment | not listed | | HPO v2026-09-01 |
 
 - **Inheritance as the source states it**: not stated in this file for this disease id (HPO v2026-09-01)
@@ -384,8 +414,8 @@ what any variant does.
 
 | Feature | In the source for this disease id | Frequency as the source gives it | Source |
 |---------|-----------------------------------|----------------------------------|--------|
-| HP:0000407 Sensorineural hearing impairment | listed | HP:0040282 | HPO v2026-09-01 |
-| HP:0002023 Anal atresia | listed | HP:0040282 | HPO v2026-09-01 |
+| HP:0000407 Sensorineural hearing impairment | listed | HP:0040282 (Frequent, 30–79% of affected individuals) | HPO v2026-09-01 |
+| HP:0002023 Anal atresia | listed | HP:0040282 (Frequent, 30–79% of affected individuals) | HPO v2026-09-01 |
 | HP:0001199 Triphalangeal thumb | not listed | | HPO v2026-09-01 |
 
 - **Inheritance as the source states it**: not stated in this file for this disease id (HPO v2026-09-01)
@@ -400,8 +430,9 @@ what any variant does.
 - A finding is one gene with a variant, one disease id of that gene, and at least one given feature
   listed for that disease id. Findings are ordered by the count in each heading, then by name.
 - Disease ids are shown exactly as the source gives them. Two ids of one gene are never merged.
-- A frequency is a count of patients (9/21), an HPO frequency term (HP:0040280 to HP:0040284, see
-  hpo.jax.org), a percentage, or a dash where the source gives none. It is printed as given.
+- A frequency is a count of patients (9/21), an HPO frequency term, a percentage, or a dash where the
+  source gives none. It is printed as given. The words in brackets after a frequency term are its
+  label and range in the HPO documentation (docs/annotations/frequency.md), added for reading.
 - Only direct annotations are matched: a broader or narrower HPO term than the one in the source
   does not match.
 - The gene name and the genotype are read from the variant file as given. No variant is assessed.
@@ -448,17 +479,20 @@ what any variant does.
           {
             "hpo_id": "HP:0000407",
             "hpo_name": "Sensorineural hearing impairment",
-            "frequency": "17/21"
+            "frequency": "17/21",
+            "frequency_label": null
           },
           {
             "hpo_id": "HP:0001199",
             "hpo_name": "Triphalangeal thumb",
-            "frequency": "9/21"
+            "frequency": "9/21",
+            "frequency_label": null
           },
           {
             "hpo_id": "HP:0002023",
             "hpo_name": "Anal atresia",
-            "frequency": "105/158"
+            "frequency": "105/158",
+            "frequency_label": null
           }
         ],
         "features_reported_absent": [],
@@ -487,12 +521,14 @@ what any variant does.
           {
             "hpo_id": "HP:0001199",
             "hpo_name": "Triphalangeal thumb",
-            "frequency": "HP:0040281"
+            "frequency": "HP:0040281",
+            "frequency_label": "Very frequent, 80\\u201399% of affected individuals"
           },
           {
             "hpo_id": "HP:0002023",
             "hpo_name": "Anal atresia",
-            "frequency": "HP:0040281"
+            "frequency": "HP:0040281",
+            "frequency_label": "Very frequent, 80\\u201399% of affected individuals"
           }
         ],
         "features_reported_absent": [],
@@ -521,12 +557,14 @@ what any variant does.
           {
             "hpo_id": "HP:0000407",
             "hpo_name": "Sensorineural hearing impairment",
-            "frequency": "1/1"
+            "frequency": "1/1",
+            "frequency_label": null
           },
           {
             "hpo_id": "HP:0002023",
             "hpo_name": "Anal atresia",
-            "frequency": "1/1"
+            "frequency": "1/1",
+            "frequency_label": null
           }
         ],
         "features_reported_absent": [],
@@ -560,12 +598,14 @@ what any variant does.
           {
             "hpo_id": "HP:0000407",
             "hpo_name": "Sensorineural hearing impairment",
-            "frequency": "HP:0040282"
+            "frequency": "HP:0040282",
+            "frequency_label": "Frequent, 30\\u201379% of affected individuals"
           },
           {
             "hpo_id": "HP:0002023",
             "hpo_name": "Anal atresia",
-            "frequency": "HP:0040282"
+            "frequency": "HP:0040282",
+            "frequency_label": "Frequent, 30\\u201379% of affected individuals"
           }
         ],
         "features_reported_absent": [],
