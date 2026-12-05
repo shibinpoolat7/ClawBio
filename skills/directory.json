@@ -2530,6 +2530,32 @@
       ]
     },
     {
+      "name": "syndrome-lookup",
+      "slug": "syndrome-lookup",
+      "license": "MIT",
+      "description": "Research-use lookup of which diseases link the genes carrying a variant in a VCF to a list of HPO features, with each disease's inheritance mode and whether the variant is on one copy or both, every line citing the HPO release. Ranks by a printed count only; makes no clinical call.",
+      "version": "0.1.0",
+      "trigger_keywords": [
+        "syndrome lookup",
+        "which syndromes match these HPO terms",
+        "HPO features and a VCF",
+        "recessive disease genes in this VCF",
+        "anorectal malformation",
+        "imperforate anus",
+        "VACTERL",
+        "neonatal diabetes genes"
+      ],
+      "tags": [
+        "rare-disease",
+        "hpo",
+        "phenotype",
+        "syndrome",
+        "inheritance",
+        "recessive",
+        "paediatric"
+      ]
+    },
+    {
       "name": "target-validation-scorer",
       "slug": "target-validation-scorer",
       "license": "MIT",

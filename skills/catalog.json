@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "generated_by": "scripts/generate_catalog.py",
-  "skill_count": 111,
+  "skill_count": 112,
   "galaxy_tool_count": 8182,
   "skills": [
     {
@@ -4699,6 +4699,52 @@
       "license": "MIT",
       "model_license": "",
       "data_license": ""
+    },
+    {
+      "name": "syndrome-lookup",
+      "cli_alias": "syndrome-lookup",
+      "description": "Research-use lookup of which diseases link the genes carrying a variant in a VCF to a list of HPO features, with each disease's inheritance mode and whether the variant is on one copy or both, every line citing the HPO release. Ranks by a printed count only; makes no clinical call.",
+      "version": "0.1.0",
+      "status": "planned",
+      "maturity_tier": "cli-registered",
+      "maturity_evidence": {
+        "has_skill_md": true,
+        "has_script": true,
+        "has_tests": true,
+        "has_demo": true,
+        "cli_registered": true,
+        "benchmark_validated": false
+      },
+      "has_script": true,
+      "has_tests": true,
+      "has_demo": true,
+      "demo_command": "python clawbio.py run syndrome-lookup --demo",
+      "dependencies": [
+        "python>=3.10"
+      ],
+      "tags": [
+        "rare-disease",
+        "hpo",
+        "phenotype",
+        "syndrome",
+        "inheritance",
+        "recessive",
+        "paediatric"
+      ],
+      "trigger_keywords": [
+        "syndrome lookup",
+        "which syndromes match these HPO terms",
+        "HPO features and a VCF",
+        "recessive disease genes in this VCF",
+        "anorectal malformation",
+        "imperforate anus",
+        "VACTERL",
+        "neonatal diabetes genes"
+      ],
+      "chaining_partners": [],
+      "license": "MIT",
+      "model_license": "",
+      "data_license": "HPO licence (https://human-phenotype-ontology.github.io/license.html): free to use when the HPO Consortium is cited, the file version is shown, and the content is not altered"
     },
     {
       "name": "target-validation-scorer",

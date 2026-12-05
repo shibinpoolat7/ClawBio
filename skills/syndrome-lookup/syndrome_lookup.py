@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""syndrome-lookup: which diseases link the genes carrying a variant to the given HPO features.
+
+A lookup in one public file (HPO genes_to_phenotype.txt). It ranks by a printed count only,
+and makes no statement about what a variant does or what a person has.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import functools
+import gzip
+import re
+import sys
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SKILL_DIR.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from clawbio.common.checksums import sha256_file  # noqa: E402
+from clawbio.common.report import DISCLAIMER, Dataset, skill_version, write_result_json  # noqa: E402
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
+from clawbio.common.textio import write_text_lf_atomic  # noqa: E402
+
+SKILL = "syndrome-lookup"
+VERSION = skill_version(__file__)
+HPO_RELEASE = "v2026-09-01"
+HPO_FILE = SKILL_DIR / "data" / f"genes_to_phenotype.{HPO_RELEASE}.txt.gz"
+SOURCE = f"HPO {HPO_RELEASE}"
+HPO_DATASET = Dataset("https://github.com", "obophenotype/human-phenotype-ontology/genes_to_phenotype.txt", HPO_RELEASE)
+RECESSIVE = "HP:0000007"
+DEMO_VCF = SKILL_DIR / "demo" / "synthetic_child.vcf"
+DEMO_FEATURES = "HP:0002023,HP:0001199,HP:0000407"
+HPO_ID = re.compile(r"HP:\d{7}")
+BOTH = {"1/1", "1|1"}
+ONE = {"0/1", "1/0", "0|1", "1|0"}
+ABSENT = {"0/0", "0|0"}
+
+
+class InputError(ValueError):
+    """Input the skill refuses; the message names the reason."""
+
+
+@functools.lru_cache(maxsize=1)
+def load_table() -> tuple[dict[str, dict[str, dict[str, str]]], dict[str, str]]:
+    """(gene -> disease id -> HPO id -> frequency as the file gives it, HPO id -> name)."""
+    genes: dict[str, dict[str, dict[str, str]]] = {}
+    names: dict[str, str] = {}
+    with gzip.open(HPO_FILE, "rt", encoding="utf-8", newline="") as fh:
+        rows = csv.reader(fh, delimiter="\t", quoting=csv.QUOTE_NONE)
+        next(rows)  # ncbi_gene_id, gene_symbol, hpo_id, hpo_name, frequency, disease_id
+        for _, gene, hpo_id, hpo_name, frequency, disease_id in rows:
+            names[hpo_id] = hpo_name
+            genes.setdefault(gene, {}).setdefault(disease_id, {})[hpo_id] = frequency
+    return genes, names
+
+
+def parse_features(text: str, names: dict[str, str]) -> list[str]:
+    """HPO ids from a comma-separated list: checked, de-duplicated, sorted."""
+    ids = {part.strip() for part in text.split(",")} - {""}
+    if not ids:
+        raise InputError("no features given")
+    for hpo_id in sorted(ids):
+        if not HPO_ID.fullmatch(hpo_id):
+            raise InputError(f"'{hpo_id}' is not an HPO id (expected HP: and seven digits)")
+        # shortcut: direct annotations only, so a valid HPO term that no gene is annotated to is refused
+        # too; bundle the ontology (hp.obo) to tell the two apart and to match parent and child terms.
+        if hpo_id not in names:
+            raise InputError(f"{hpo_id} has no row in {SOURCE}: not an HPO id, or no gene is annotated to it")
+    return sorted(ids)
+
+
+def parse_vcf(text: str) -> list[dict]:
+    """Variants the first sample carries, with the gene named in INFO and the copies from its genotype."""
+    variants: list[dict] = []
+    seen_header = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        if line.startswith("##") or not line.strip():
+            continue
+        if line.startswith("#CHROM"):
+            seen_header = True
+            continue
+        if not seen_header:
+            raise InputError("no #CHROM header line")
+        cols = line.split("\t")
+        if len(cols) < 8:
+            raise InputError(f"line {number} has {len(cols)} columns, a VCF data line needs at least 8")
+        # shortcut: reads the gene from INFO GENE=<symbol> only; add ANN (SnpEff) and CSQ (VEP) parsing,
+        # or a coordinate lookup, when real annotated files are the input.
+        gene = next((kv[5:] for kv in cols[7].split(";") if kv.startswith("GENE=")), "")
+        genotype = ""
+        if len(cols) > 9 and "GT" in cols[8].split(":"):
+            sample = cols[9].split(":")
+            index = cols[8].split(":").index("GT")
+            genotype = sample[index] if index < len(sample) else ""
+        if genotype in ABSENT:
+            continue
+        copies = "both" if genotype in BOTH else "one" if genotype in ONE else "not stated"
+        variants.append({
+            "variant": f"{cols[0]}:{cols[1]} {cols[3]}>{cols[4]}",
+            "gene": gene,
+            "genotype": genotype,
+            "copies": copies,
+        })
+    if not seen_header:
+        raise InputError("no #CHROM header line")
+    return variants
+
+
+def recessive_statement(variants: list[dict]) -> str:
+    """What the file shows about copies, for a disease the source lists as autosomal recessive."""
+    mode = "the source lists this disease as autosomal recessive"
+    if any(v["copies"] == "both" for v in variants):
+        return f"A variant is on both copies, and {mode}."
+    if len(variants) > 1:
+        return f"{len(variants)} variants in this gene; the file does not show whether they are on the same copy; {mode}."
+    if variants[0]["copies"] == "one":
+        return f"The variant is on one copy; {mode}."
+    return f"The file does not state how many copies carry the variant; {mode}."
+
+
+def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) -> tuple[list[dict], list[dict]]:
+    """(findings, genes without a finding). A finding is a gene with a variant, one of its disease ids,
+    and at least one given feature listed for that disease with a frequency that is not 0/N."""
+    by_gene: dict[str, list[dict]] = {}
+    for v in variants:
+        if v["gene"]:
+            by_gene.setdefault(v["gene"], []).append(v)
+    findings: list[dict] = []
+    without: list[dict] = []
+    for gene in sorted(by_gene):
+        if gene not in genes:
+            without.append({"gene": gene, "reason": "not in the source"})
+            continue
+        found = False
+        for disease_id, rows in sorted(genes[gene].items()):
+            given = [(h, rows[h]) for h in features if h in rows]
+            listed = [{"hpo_id": h, "hpo_name": names[h], "frequency": f} for h, f in given if not f.startswith("0/")]
+            if not listed:
+                continue
+            found = True
+            recessive = RECESSIVE in rows
+            findings.append({
+                "gene": gene,
+                "disease_id": disease_id,
+                "features_listed": listed,
+                "features_reported_absent": [{"hpo_id": h, "hpo_name": names[h], "frequency": f} for h, f in given if f.startswith("0/")],
+                "features_not_listed": [{"hpo_id": h, "hpo_name": names[h]} for h in features if h not in rows],
+                "inheritance": [{"hpo_id": h, "hpo_name": names[h]} for h in sorted(rows) if names[h].endswith("inheritance")],
+                "variants": by_gene[gene],
+                "recessive_statement": recessive_statement(by_gene[gene]) if recessive else None,
+                "source": SOURCE,
+            })
+        if not found:
+            without.append({"gene": gene, "reason": "in the source, but no disease of this gene lists a given feature"})
+    findings.sort(key=lambda f: (-len(f["features_listed"]), f["gene"], f["disease_id"]))
+    return findings, without
+
+
+COPIES_TEXT = {"both": "on both copies", "one": "on one copy", "not stated": "copies not stated in the file"}
+
+
+def write_report(output_dir: Path, source_name: str, variants: list[dict], features: list[str],
+                 names: dict, findings: list[dict], without: list[dict]) -> None:
+    unnamed = sum(1 for v in variants if not v["gene"])
+    lines = [
+        "# Syndrome Lookup Report",
+        "",
+        "**Research use only.** This report lists what one public source states about the genes that carry a",
+        "variant and the features given. It does not say that the person has any disease, and it does not say",
+        "what any variant does.",
+        "",
+        f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name)",
+        f"**Features given** ({len(features)}): " + "; ".join(f"{h} {names[h]}" for h in features),
+        f"**Source**: genes_to_phenotype.txt, {SOURCE}, Human Phenotype Ontology Consortium, content unaltered",
+        "",
+        f"## Findings ({len(findings)})",
+        "",
+    ]
+    if not findings:
+        lines += [
+            f"No gene carrying a variant in this file is linked in {SOURCE} to any of the given features.",
+            "",
+            "An empty result does not exclude a genetic cause; the source lists only published gene-disease links.",
+            "",
+        ]
+    for number, f in enumerate(findings, start=1):
+        lines += [
+            f"### {number}. {f['gene']}, {f['disease_id']}: {len(f['features_listed'])} of {len(features)} given features listed",
+            "",
+            "| Feature | In the source for this disease id | Frequency as the source gives it | Source |",
+            "|---------|-----------------------------------|----------------------------------|--------|",
+        ]
+        lines += [f"| {x['hpo_id']} {x['hpo_name']} | listed | {x['frequency']} | {SOURCE} |" for x in f["features_listed"]]
+        lines += [f"| {x['hpo_id']} {x['hpo_name']} | reported in none of the patients counted | {x['frequency']} | {SOURCE} |"
+                  for x in f["features_reported_absent"]]
+        lines += [f"| {x['hpo_id']} {x['hpo_name']} | not listed | | {SOURCE} |" for x in f["features_not_listed"]]
+        mode = "; ".join(f"{m['hpo_name']} ({m['hpo_id']})" for m in f["inheritance"]) or "not stated in this file for this disease id"
+        lines += ["", f"- **Inheritance as the source states it**: {mode} ({SOURCE})"]
+        lines += [f"- **Variant in the file**: {v['variant']}, {COPIES_TEXT[v['copies']]}"
+                  + (f" (genotype {v['genotype']})" if v["genotype"] else "") for v in f["variants"]]
+        if f["recessive_statement"]:
+            lines.append(f"- **Copies and mode**: {f['recessive_statement']}")
+        lines.append("")
+    if without:
+        lines += ["## Genes with a variant and no finding", ""]
+        lines += [f"- {w['gene']}: {w['reason']} ({SOURCE})" for w in without]
+        lines.append("")
+    lines += [
+        "## How to read this",
+        "",
+        "- A finding is one gene with a variant, one disease id of that gene, and at least one given feature",
+        "  listed for that disease id. Findings are ordered by the count in each heading, then by name.",
+        "- Disease ids are shown exactly as the source gives them. Two ids of one gene are never merged.",
+        "- A frequency is a count of patients (9/21), an HPO frequency term (HP:0040280 to HP:0040284, see",
+        "  hpo.jax.org), a percentage, or a dash where the source gives none. It is printed as given.",
+        "- Only direct annotations are matched: a broader or narrower HPO term than the one in the source",
+        "  does not match.",
+        "- The gene name and the genotype are read from the variant file as given. No variant is assessed.",
+        "",
+        f"*{DISCLAIMER}*",
+        "",
+    ]
+    write_text_lf_atomic(output_dir / "report.md", "\n".join(lines))
+
+
+def write_reproducibility(output_dir: Path, input_path: Path, features: str, demo: bool) -> None:
+    """Written last, so the checksums cover every other output."""
+    repro = output_dir / "reproducibility"
+    outputs = sorted(p for p in output_dir.rglob("*") if p.is_file() and repro not in p.parents)
+    replay: list[str | ReproPath] = ["--demo"] if demo else ["--input", ReproPath(input_path), "--features", features]
+    replay += ["--output", ReproPath(output_dir, anchor="output_dir")]
+    commands = write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/syndrome-lookup/syndrome_lookup.py"),
+            args=replay,
+            comment="Reproduce this syndrome-lookup run",
+        ),
+        repo_root=PROJECT_ROOT,
+    )
+    environment = write_environment_yml(output_dir, env_name="clawbio-syndrome-lookup", pip_deps=[])
+    write_checksums([*outputs, commands, environment], output_dir, anchor=output_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Diseases that link genes carrying a variant to given HPO features")
+    parser.add_argument("--input", type=Path, help="VCF file with the gene named in INFO as GENE=<symbol>")
+    parser.add_argument("--features", help="HPO ids, comma-separated, for example HP:0002023,HP:0001199")
+    parser.add_argument("--output", type=Path, required=True, help="Output directory")
+    parser.add_argument("--demo", action="store_true", help="Run on the bundled synthetic VCF and features")
+    args = parser.parse_args(argv)
+
+    if args.demo:
+        input_path, features_text = DEMO_VCF, DEMO_FEATURES
+    elif args.input is None:
+        print("error: --input is required unless --demo is given", file=sys.stderr)
+        return 2
+    elif args.features is None:
+        print("error: --features is required unless --demo is given", file=sys.stderr)
+        return 2
+    else:
+        input_path, features_text = args.input, args.features
+
+    genes, names = load_table()
+    try:
+        features = parse_features(features_text, names)
+        variants = parse_vcf(input_path.read_text())
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read {input_path.name}: {exc}", file=sys.stderr)
+        return 2
+    except InputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    findings, without = lookup(variants, features, genes, names)
+    output_dir = args.output.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_report(output_dir, input_path.name, variants, features, names, findings, without)
+    write_result_json(
+        output_dir, SKILL, VERSION,
+        summary={"findings": len(findings), "features_given": len(features), "variants_carried": len(variants)},
+        data={
+            "features": [{"hpo_id": h, "hpo_name": names[h]} for h in features],
+            "findings": findings,
+            "genes_without_finding": without,
+        },
+        input_checksum=sha256_file(input_path),
+        datasets=[HPO_DATASET],
+    )
+    write_reproducibility(output_dir, input_path.resolve(), ",".join(features), demo=args.demo)
+    print(f"Report: {output_dir / 'report.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
