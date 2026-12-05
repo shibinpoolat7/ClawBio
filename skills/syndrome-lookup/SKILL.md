@@ -25,8 +25,12 @@ metadata:
       type: file
       format:
         - vcf
-      description: Variant file with the gene named in INFO as GENE=<symbol>; the first sample's genotype is read
-      required: true
+      description: Variant file with the gene named in INFO as GENE=<symbol>; the first sample's genotype is read. Required unless genes is given
+      required: false
+    - name: genes
+      type: string
+      description: Gene symbols, comma-separated, in place of the variant file, for example SALL1,UBR1; no variant or genotype is read
+      required: false
     - name: features
       type: string
       description: HPO ids of the person's features, comma-separated, for example HP:0002023,HP:0001199
@@ -92,6 +96,7 @@ features a person has, and nothing beyond that.
 - "VACTERL-like features, what do the genes in this VCF say"
 - "neonatal diabetes, which genes in this VCF are linked"
 - a VCF together with a list of `HP:` ids and a question about diseases or inheritance
+- a list of gene symbols (for example the genes another skill flagged) together with `HP:` ids
 
 **Do NOT fire when:**
 - The user wants variants annotated or classified (consequence, ClinVar, ACMG): use `clinical-variant-reporter`.
@@ -130,6 +135,7 @@ them. It does not annotate variants, score genes, read free text, or interpret a
 | Format | Extension | Required Fields | Example |
 |--------|-----------|-----------------|---------|
 | VCF 4.x | `.vcf` | 8 fixed columns; `GENE=<symbol>` in INFO; optional FORMAT `GT` and one sample | `demo/synthetic_child.vcf` |
+| Gene list | `--genes` text, in place of the VCF | exact HPO gene symbols, comma-separated | `SALL1,UBR1,HBB` |
 | HPO ids | `--features` text | `HP:` and seven digits, comma-separated | `HP:0002023,HP:0001199,HP:0000407` |
 
 ## Workflow
@@ -142,6 +148,8 @@ When the user asks which diseases link a VCF to a list of features:
    or a short data line stops the run with a named reason and exit code 2. No report is written.
 3. **Read the variants**: gene from INFO `GENE=`, copies from the first sample's `GT`. A `0/0` genotype
    and a no-call (`./.`) are left out; the report names the sample read and counts the no-calls.
+   With `--genes` no file is read: each gene is reported as "gene given, no variant file", with the
+   inheritance mode and no sentence about copies. `--genes` together with `--input` is refused.
 4. **Look up**: for each gene, each disease id, the given features that have a row. Rows with frequency
    `0/N` are shown as reported absent and do not count.
 5. **Report**: write `report.md`, `result.json`, then the reproducibility bundle.
@@ -154,6 +162,11 @@ Every step is prescriptive. There is no interpretive step.
 # Standard usage
 python skills/syndrome-lookup/syndrome_lookup.py \
   --input <variants.vcf> --features HP:0002023,HP:0001199 --output <report_dir>
+
+# A gene list in place of a variant file (no genotype, so no copies sentence).
+# Run the script directly: `clawbio.py run` asks every skill for --input or --demo.
+python skills/syndrome-lookup/syndrome_lookup.py \
+  --genes SALL1,UBR1,HBB --features HP:0002023,HP:0000407 --output <report_dir>
 
 # Demo mode (synthetic data, no user files needed)
 python skills/syndrome-lookup/syndrome_lookup.py --demo --output /tmp/demo
@@ -190,7 +203,7 @@ release file, compressed, and a test checks its SHA-256 against the download.
    "not stated in this file for this disease id".
 5. **Copies**: `1/1` or `1|1` is both copies; `0/1`, `1/0`, `0|1`, `1|0` is one copy; a no-call is
    left out; anything else is not stated. The copies sentence is printed only when the disease id has
-   an HP:0000007 row.
+   an HP:0000007 row, and never for a gene given with `--genes`.
 6. **Frequency terms**: a frequency given as an HPO term (`HP:0040280` to `HP:0040284`) is printed as
    given, followed in brackets by its label and range from the HPO documentation, for example
    `HP:0040283 (Occasional, 5–29% of affected individuals)`. The five labels are in
@@ -205,6 +218,7 @@ release file, compressed, and a test checks its SHA-256 against the download.
 
 - "Here is a VCF and HP:0002023, HP:0001199, HP:0000407. Which diseases of these genes list them?"
 - "Is any variant in this VCF on both copies of a gene whose disease is listed as recessive and fits HP:0000857?"
+- "rare-disease-rnaseq flagged SALL1 and UBR1. Which of their diseases list HP:0002023 and HP:0000407?"
 - "Run the syndrome lookup demo."
 
 ## Example Output
@@ -308,6 +322,12 @@ output_directory/
   allele (`1/2`, `0/2`) and a single-copy call on X or Y (`1`) are shown as "copies not stated".
 - **Two variants in one gene are never said to be on different copies,** even when the genotypes are
   phased. The report says the file does not show it.
+- **A gene list says nothing about copies.** With `--genes` no genotype is read, so a disease listed as
+  recessive is shown with its mode and no copies sentence. Do not add one. `result.json` then has an
+  empty `input_checksum` (there is no input file) and the list in `data.genes_given`.
+- **`--genes` does not go through `clawbio.py run`.** The runner stops with "No input provided" before
+  the skill starts, and a `metadata.runtime` block cannot yet declare that no input file is needed.
+  Call `syndrome_lookup.py` directly for a gene list.
 - **An inheritance term given as a feature is counted as a feature.** `HP:0000007` Autosomal recessive
   inheritance is a row of the file like any other. Give features of the person only.
 - **A compressed VCF (`.vcf.gz`) and a space-separated one are refused.** Unzip first; columns are tabs.
@@ -337,12 +357,13 @@ does not do it.
 ## Integration with Bio Orchestrator
 
 **Trigger conditions**: the orchestrator routes here when:
-- a `.vcf` arrives together with one or more `HP:` ids
+- a `.vcf` or a list of gene symbols arrives together with one or more `HP:` ids
 - the request names syndromes, HPO features, or inheritance of diseases for genes in a VCF
 
 **Chaining partners**: this skill connects with:
-- `rare-disease-rnaseq`: its flagged genes are candidates to look up here once they are written as a VCF
-  with `GENE=` tags; a plain gene-list input is the planned next step.
+- `rare-disease-rnaseq`: the genes it flags can be looked up here with `--genes <symbols>` and the
+  person's HPO ids, by calling the script directly. The symbols are passed by the agent or the user; this skill does not read that
+  skill's output files, and that skill is not changed.
 - `clinical-variant-reporter`: assesses the variants themselves, which this skill never does.
 
 ## Maintenance

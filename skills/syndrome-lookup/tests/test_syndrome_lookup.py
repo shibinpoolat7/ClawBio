@@ -27,6 +27,7 @@ from syndrome_lookup import (  # noqa: E402
     lookup,
     main,
     parse_features,
+    parse_genes,
     parse_vcf,
     read_vcf,
 )
@@ -351,6 +352,69 @@ def test_parse_vcf_round_trips(genes):
     assert [(v["gene"], v["genotype"]) for v in parsed] == [g for g in genes if g[1] != "./."]
 
 
+# ── A gene list in place of a variant file ────────────────────────────────────
+
+def no_sample_vcf(*genes: str) -> str:
+    lines = [f"1\t{1000 + i}\t.\tG\tA\t.\t.\tGENE={g}" for i, g in enumerate(genes)]
+    return "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n" + "\n".join(lines) + "\n"
+
+
+def what_the_source_says(findings: list[dict]) -> list[tuple]:
+    """A finding without the parts that describe a variant."""
+    return [(f["gene"], f["disease_id"], f["features_listed"], f["features_reported_absent"],
+             f["features_not_listed"], f["inheritance"]) for f in findings]
+
+
+@given(st.lists(st.sampled_from(GENE_POOL + ["NOTAGENE"]), min_size=1, max_size=5), SOME_FEATURES)
+def test_a_gene_list_gives_the_findings_of_a_vcf_without_genotypes(genes, features):
+    wanted = parse_features(",".join(features), NAMES)
+    from_list = lookup(parse_genes(",".join(genes)), wanted, GENES, NAMES)
+    from_vcf = lookup(parse_vcf(no_sample_vcf(*genes)), wanted, GENES, NAMES)
+    assert what_the_source_says(from_list[0]) == what_the_source_says(from_vcf[0])
+    assert from_list[1] == from_vcf[1]
+
+
+def test_a_gene_list_never_gets_a_copies_sentence(tmp_path):
+    f = by_disease(lookup(parse_genes("UBR1"), ["HP:0002023"], GENES, NAMES)[0])["OMIM:243800"]
+    assert f["recessive_statement"] is None
+    assert f["variants"] == []
+    assert main(["--genes", " UBR1, SALL1,UBR1 ,NOTAGENE", "--features", "HP:0002023", "--output", str(tmp_path)]) == 0
+    report = (tmp_path / "report.md").read_text()
+    assert "**Genes given** (3), no variant file: NOTAGENE, SALL1, UBR1" in report
+    assert "- **Gene given, no variant file**: no variant or genotype was read for UBR1" in report
+    assert "Autosomal recessive inheritance (HP:0000007)" in report
+    assert "- NOTAGENE: not in the source (HPO v2026-09-01)" in report
+    for words in ("Copies and mode", "Variant in the file", "Sample read", "on one copy", "on both copies", "carrying a variant"):
+        assert words not in report, words
+    assert DISCLAIMER in report
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["input_checksum"] == ""
+    assert result["data"]["genes_given"] == ["NOTAGENE", "SALL1", "UBR1"]
+    assert result["summary"]["variants_carried"] == 0
+    commands = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "--genes" in commands and "NOTAGENE,SALL1,UBR1" in commands and "--input" not in commands
+
+
+def test_a_gene_list_with_no_finding_says_so(tmp_path):
+    assert main(["--genes", "HBB", "--features", "HP:0002023", "--output", str(tmp_path)]) == 0
+    report = (tmp_path / "report.md").read_text()
+    assert "None of the genes given is linked in HPO v2026-09-01 to any of the given features." in report
+    assert "OMIM:" not in report and "ORPHA:" not in report
+
+
+def test_a_gene_list_is_refused_with_a_variant_file_or_when_empty(tmp_path, capsys):
+    v = tmp_path / "in.vcf"
+    v.write_text(vcf(("SALL1", "0/1")))
+    out = tmp_path / "out"
+    assert main(["--genes", "SALL1", "--input", str(v), "--features", "HP:0002023", "--output", str(out)]) == 2
+    assert "--genes and --input cannot be given together" in capsys.readouterr().err
+    assert main(["--genes", " , ", "--features", "HP:0002023", "--output", str(out)]) == 2
+    assert "no genes given" in capsys.readouterr().err
+    assert main(["--genes", "SALL1", "--output", str(out)]) == 2
+    assert "--features" in capsys.readouterr().err
+    assert not out.exists()
+
+
 # ── Demo output snapshot ──────────────────────────────────────────────────────
 # Fails when a code change alters the demo output. If the change is intended, run
 # `uv run pytest skills/syndrome-lookup/tests --inline-snapshot=fix`.
@@ -636,7 +700,8 @@ what any variant does.
     ],
     "sample_read": "synthetic_child",
     "other_samples_not_read": 0,
-    "no_calls_left_out": 0
+    "no_calls_left_out": 0,
+    "genes_given": null
   }
 }\
 """})

@@ -89,6 +89,15 @@ def parse_features(text: str, names: dict[str, str]) -> list[str]:
     return sorted(ids)
 
 
+def parse_genes(text: str) -> list[dict]:
+    """Genes given without a variant file, from a comma-separated list: de-duplicated, sorted.
+    Each is an entry with no variant, so a finding for it carries no variant and no copies sentence."""
+    symbols = {part.strip() for part in text.split(",")} - {""}
+    if not symbols:
+        raise InputError("no genes given")
+    return [{"variant": None, "gene": g, "genotype": "", "copies": "no variant file"} for g in sorted(symbols)]
+
+
 def parse_vcf(text: str) -> list[dict]:
     """Variants the first sample carries, with the gene named in INFO and the copies from its genotype."""
     return read_vcf(text)[0]
@@ -174,6 +183,7 @@ def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) 
                 continue
             found = True
             recessive = RECESSIVE in rows
+            carried = [v for v in by_gene[gene] if v["variant"]]  # empty for a gene given without a variant file
             findings.append({
                 "gene": gene,
                 "disease_id": disease_id,
@@ -181,8 +191,8 @@ def lookup(variants: list[dict], features: list[str], genes: dict, names: dict) 
                 "features_reported_absent": [{"hpo_id": h, "hpo_name": names[h], "frequency": f} for h, f in given if f.startswith("0/")],
                 "features_not_listed": [{"hpo_id": h, "hpo_name": names[h]} for h in features if h not in rows],
                 "inheritance": [{"hpo_id": h, "hpo_name": names[h]} for h in sorted(rows) if names[h].endswith("inheritance")],
-                "variants": by_gene[gene],
-                "recessive_statement": recessive_statement(by_gene[gene]) if recessive else None,
+                "variants": carried,
+                "recessive_statement": recessive_statement(carried) if recessive and carried else None,
                 "source": SOURCE,
             })
         if not found:
@@ -195,21 +205,38 @@ COPIES_TEXT = {"both": "on both copies", "one": "on one copy", "not stated": "co
 
 
 def write_report(output_dir: Path, source_name: str, variants: list[dict], facts: dict, features: list[str],
-                 names: dict, findings: list[dict], without: list[dict]) -> None:
+                 names: dict, findings: list[dict], without: list[dict], genes_given: list[str] | None = None) -> None:
+    """genes_given is the gene list when no variant file was read; the wording then never mentions a variant's copies."""
     unnamed = sum(1 for v in variants if not v["gene"])
     others = facts["other_samples"]
     sample = (f"{facts['sample']}, the first sample column ({others} other sample column{'' if others == 1 else 's'} not read)"
               if facts["sample"] else "none, the file has no sample column")
+    if genes_given is None:
+        read = [
+            f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name, "
+            f"{facts['no_calls']} without a genotype call left out)",
+            f"**Sample read**: {sample}",
+        ]
+        opening = [
+            "**Research use only.** This report lists what one public source states about the genes that carry a",
+            "variant and the features given. It does not say that the person has any disease, and it does not say",
+            "what any variant does.",
+        ]
+        nothing = f"No gene carrying a variant in this file is linked in {SOURCE} to any of the given features."
+    else:
+        read = [f"**Genes given** ({len(genes_given)}), no variant file: {', '.join(genes_given)}"]
+        opening = [
+            "**Research use only.** This report lists what one public source states about the genes given and the",
+            "features given. No variant file was read. It does not say that the person has any disease, and it",
+            "does not say what any variant does.",
+        ]
+        nothing = f"None of the genes given is linked in {SOURCE} to any of the given features."
     lines = [
         "# Syndrome Lookup Report",
         "",
-        "**Research use only.** This report lists what one public source states about the genes that carry a",
-        "variant and the features given. It does not say that the person has any disease, and it does not say",
-        "what any variant does.",
+        *opening,
         "",
-        f"**Variants**: {source_name} ({len(variants)} carried by the sample, {unnamed} with no gene name, "
-        f"{facts['no_calls']} without a genotype call left out)",
-        f"**Sample read**: {sample}",
+        *read,
         f"**Features given** ({len(features)}): " + "; ".join(f"{h} {names[h]}" for h in features),
         f"**Source**: genes_to_phenotype.txt, {SOURCE}, Human Phenotype Ontology Consortium, content unaltered",
         "",
@@ -218,7 +245,7 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
     ]
     if not findings:
         lines += [
-            f"No gene carrying a variant in this file is linked in {SOURCE} to any of the given features.",
+            nothing,
             "",
             "An empty result does not exclude a genetic cause; the source lists only published gene-disease links.",
             "",
@@ -239,17 +266,19 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
         lines += ["", f"- **Inheritance as the source states it**: {mode} ({SOURCE})"]
         lines += [f"- **Variant in the file**: {v['variant']}, {COPIES_TEXT[v['copies']]}"
                   + (f" (genotype {v['genotype']})" if v["genotype"] else "") for v in f["variants"]]
+        if genes_given is not None:
+            lines.append(f"- **Gene given, no variant file**: no variant or genotype was read for {f['gene']}")
         if f["recessive_statement"]:
             lines.append(f"- **Copies and mode**: {f['recessive_statement']}")
         lines.append("")
     if without:
-        lines += ["## Genes with a variant and no finding", ""]
+        lines += ["## Genes with a variant and no finding" if genes_given is None else "## Genes given with no finding", ""]
         lines += [f"- {w['gene']}: {w['reason']} ({SOURCE})" for w in without]
         lines.append("")
     lines += [
         "## How to read this",
         "",
-        "- A finding is one gene with a variant, one disease id of that gene, and at least one given feature",
+        f"- A finding is one gene {'with a variant' if genes_given is None else 'given'}, one disease id of that gene, and at least one given feature",
         "  listed for that disease id. Findings are ordered by the count in each heading, then by name.",
         "- Disease ids are shown exactly as the source gives them. Two ids of one gene are never merged.",
         "- A frequency is a count of patients (9/21), an HPO frequency term, a percentage, or a dash where the",
@@ -257,7 +286,9 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
         "  label and range in the HPO documentation (docs/annotations/frequency.md), added for reading.",
         "- Only direct annotations are matched: a broader or narrower HPO term than the one in the source",
         "  does not match.",
-        "- The gene name and the genotype are read from the variant file as given. No variant is assessed.",
+        ("- The gene name and the genotype are read from the variant file as given. No variant is assessed."
+         if genes_given is None else
+         "- The gene names are read as given. No variant file was read, so nothing is said about any variant."),
         "",
         f"*{DISCLAIMER}*",
         "",
@@ -265,11 +296,12 @@ def write_report(output_dir: Path, source_name: str, variants: list[dict], facts
     write_text_lf_atomic(output_dir / "report.md", "\n".join(lines))
 
 
-def write_reproducibility(output_dir: Path, input_path: Path, features: str, demo: bool) -> None:
+def write_reproducibility(output_dir: Path, input_path: Path | None, features: str, demo: bool, genes: str = "") -> None:
     """Written last, so the checksums cover every other output."""
     repro = output_dir / "reproducibility"
     outputs = sorted(p for p in output_dir.rglob("*") if p.is_file() and repro not in p.parents)
-    replay: list[str | ReproPath] = ["--demo"] if demo else ["--input", ReproPath(input_path), "--features", features]
+    source: list[str | ReproPath] = ["--genes", genes] if input_path is None else ["--input", ReproPath(input_path)]
+    replay: list[str | ReproPath] = ["--demo"] if demo else [*source, "--features", features]
     replay += ["--output", ReproPath(output_dir, anchor="output_dir")]
     commands = write_portable_commands_sh(
         output_dir,
@@ -287,15 +319,20 @@ def write_reproducibility(output_dir: Path, input_path: Path, features: str, dem
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Diseases that link genes carrying a variant to given HPO features")
     parser.add_argument("--input", type=Path, help="VCF file with the gene named in INFO as GENE=<symbol>")
+    parser.add_argument("--genes", help="Gene symbols, comma-separated, in place of --input: no variant file is read")
     parser.add_argument("--features", help="HPO ids, comma-separated, for example HP:0002023,HP:0001199")
     parser.add_argument("--output", type=Path, required=True, help="Output directory")
     parser.add_argument("--demo", action="store_true", help="Run on the bundled synthetic VCF and features")
     args = parser.parse_args(argv)
 
+    input_path: Path | None
     if args.demo:
         input_path, features_text = DEMO_VCF, DEMO_FEATURES
-    elif args.input is None:
-        print("error: --input is required unless --demo is given", file=sys.stderr)
+    elif args.genes is not None and args.input is not None:
+        print("error: --genes and --input cannot be given together", file=sys.stderr)
+        return 2
+    elif args.genes is None and args.input is None:
+        print("error: --input or --genes is required unless --demo is given", file=sys.stderr)
         return 2
     elif args.features is None:
         print("error: --features is required unless --demo is given", file=sys.stderr)
@@ -304,11 +341,16 @@ def main(argv: list[str] | None = None) -> int:
         input_path, features_text = args.input, args.features
 
     genes, names = load_table()
+    genes_given: list[str] | None = None
     try:
         features = parse_features(features_text, names)
-        variants, facts = read_vcf(input_path.read_text())
+        if input_path is None:
+            variants, facts = parse_genes(args.genes), {"sample": None, "other_samples": 0, "no_calls": 0}
+            genes_given = [v["gene"] for v in variants]
+        else:
+            variants, facts = read_vcf(input_path.read_text())
     except (OSError, UnicodeDecodeError) as exc:
-        print(f"error: cannot read {input_path.name}: {exc}", file=sys.stderr)
+        print(f"error: cannot read {args.input.name if args.input else DEMO_VCF.name}: {exc}", file=sys.stderr)
         return 2
     except InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -317,10 +359,10 @@ def main(argv: list[str] | None = None) -> int:
     findings, without = lookup(variants, features, genes, names)
     output_dir = args.output.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    write_report(output_dir, input_path.name, variants, facts, features, names, findings, without)
+    write_report(output_dir, input_path.name if input_path else "", variants, facts, features, names, findings, without, genes_given)
     write_result_json(
         output_dir, SKILL, VERSION,
-        summary={"findings": len(findings), "features_given": len(features), "variants_carried": len(variants)},
+        summary={"findings": len(findings), "features_given": len(features), "variants_carried": 0 if input_path is None else len(variants)},
         data={
             "features": [{"hpo_id": h, "hpo_name": names[h]} for h in features],
             "findings": findings,
@@ -328,11 +370,13 @@ def main(argv: list[str] | None = None) -> int:
             "sample_read": facts["sample"],
             "other_samples_not_read": facts["other_samples"],
             "no_calls_left_out": facts["no_calls"],
+            "genes_given": genes_given,  # null when a variant file was read
         },
-        input_checksum=sha256_file(input_path),
+        input_checksum=sha256_file(input_path) if input_path else "",  # a gene list is no file: it is in data.genes_given
         datasets=[HPO_DATASET],
     )
-    write_reproducibility(output_dir, input_path.resolve(), ",".join(features), demo=args.demo)
+    write_reproducibility(output_dir, input_path.resolve() if input_path else None, ",".join(features),
+                          demo=args.demo, genes=",".join(genes_given or []))
     print(f"Report: {output_dir / 'report.md'}")
     return 0
 
