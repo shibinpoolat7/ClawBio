@@ -34,7 +34,7 @@ from clawbio.common.textio import write_text_lf_atomic  # noqa: E402
 SKILL = "syndrome-lookup"
 VERSION = skill_version(__file__)
 HPO_RELEASE = "v2026-09-01"
-HPO_FILE = SKILL_DIR / "data" / f"genes_to_phenotype.{HPO_RELEASE}.txt.gz"
+HPO_FILE = SKILL_DIR / "reference" / f"genes_to_phenotype.{HPO_RELEASE}.txt.gz"
 SOURCE = f"HPO {HPO_RELEASE}"
 HPO_DATASET = Dataset("https://github.com", "obophenotype/human-phenotype-ontology/genes_to_phenotype.txt", HPO_RELEASE)
 RECESSIVE = "HP:0000007"

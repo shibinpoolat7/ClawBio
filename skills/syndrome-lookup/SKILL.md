@@ -181,7 +181,7 @@ release file, compressed, and a test checks its SHA-256 against the download.
 
 1. **Source**: `genes_to_phenotype.txt`, HPO release v2026-09-01, columns `gene_symbol`, `hpo_id`,
    `hpo_name`, `frequency`, `disease_id`. Bundled whole and unaltered as
-   `data/genes_to_phenotype.v2026-09-01.txt.gz`.
+   `reference/genes_to_phenotype.v2026-09-01.txt.gz`.
 2. **Finding**: a gene symbol in the VCF, one `disease_id` of that gene, and at least one given `hpo_id`
    with a row for that pair whose frequency is not `0/N`.
 3. **Order**: the number of given features listed, highest first, then gene symbol, then disease id. The
